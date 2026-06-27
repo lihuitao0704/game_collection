@@ -700,9 +700,9 @@ let currentGame = 'home';
 function showPage(game) {
   // 停止所有正在运行的游戏
   if (currentGame === 'snake' && snakeGame.running) { snakeGame.endGame(); snakeGame.running = false; clearTimeout(snakeGame.timer); }
-  if (currentGame === 'tank' && tankGame.running) { tankGame.endGame(); tankGame.running = false; clearInterval(tankGame.moveTimer); clearInterval(tankGame.enemyTimer); }
+  if (currentGame === 'tank' && tankGame.running) { tankGame.endGame(); tankGame.running = false; tankGame.stopTimers(); }
   if (currentGame === 'tetris' && tetrisGame.running) { tetrisGame.endGame(); tetrisGame.running = false; clearInterval(tetrisGame.timer); }
-  if (currentGame === 'miner' && minerGame.running) { minerGame.endGame(); minerGame.running = false; clearInterval(minerGame.timer); clearInterval(minerGame.drawTimer); }
+  if (currentGame === 'miner' && minerGame.running) { minerGame.endGame(); minerGame.running = false; minerGame.stopTimers(); }
   // 隐藏弹窗
   document.getElementById('gameOverModal').classList.remove('show');
 
@@ -957,7 +957,8 @@ const tankGame = {
   player: {}, enemies: [], bullets: [], walls: [], base: {},
   score: 0, level: 1, lives: 3, running: false, paused: false,
   keys: {}, cols: 18, rows: 13, enemyCount: 5,
-  moveTimer: null, enemyTimer: null, shootCooldown: 0,
+  gameTimer: null, frameCount: 0, shootCooldown: 0,
+  uiDirty: true,
 
   init() {
     this.canvas = document.getElementById('tankCanvas');
@@ -971,12 +972,12 @@ const tankGame = {
   },
 
   resetGame() {
-    clearInterval(this.moveTimer);
-    clearInterval(this.enemyTimer);
+    this.stopTimers();
     this.score = 0; this.level = 1; this.lives = 3;
     this.bullets = [];
     this.enemyCount = 5;
     this.keys = {};
+    this.frameCount = 0;
     this.shootCooldown = 0;
     this.generateWalls();
     this.base = {x: Math.floor(this.cols/2), y: this.rows - 1};
@@ -984,6 +985,10 @@ const tankGame = {
     this.player = {x: Math.floor(this.cols/2), y: this.rows - 2, dir: 'up', color: '#4ecdc4'};
     this.spawnEnemies();
     this.updateUI();
+  },
+
+  stopTimers() {
+    if (this.gameTimer) { clearInterval(this.gameTimer); this.gameTimer = null; }
   },
 
   generateWalls() {
@@ -1012,7 +1017,7 @@ const tankGame = {
         attempts++;
         if (attempts > 100) break;
       } while (this.walls.some(w => w.x === ex && w.y === ey) || (ex === this.player.x && ey === this.player.y));
-      this.enemies.push({x: ex, y: ey, dir: ['up','down','left','right'][Math.floor(Math.random()*4)], color: '#ff6b6b', moveCounter: 0});
+      this.enemies.push({x: ex, y: ey, dir: ['up','down','left','right'][Math.floor(Math.random()*4)], color: '#ff6b6b', moveCounter: Math.floor(Math.random()*3)});
     }
   },
 
@@ -1021,7 +1026,7 @@ const tankGame = {
     if (e.key === 'p' || e.key === 'P') { e.preventDefault(); this.pause(); return; }
     if (!this.running || this.paused) return;
     this.keys[e.key.toLowerCase()] = true;
-    if (e.key === ' ') { e.preventDefault(); if (this.shootCooldown <= 0) { this.shoot(this.player); this.shootCooldown = 8; } }
+    if (e.key === ' ') { e.preventDefault(); if (this.shootCooldown <= 0) { this.shoot(this.player); this.shootCooldown = 10; } }
   },
 
   handleKeyUp(e) { this.keys[e.key.toLowerCase()] = false; },
@@ -1043,6 +1048,7 @@ const tankGame = {
     if (this.enemies.some(e => e.x === nx && e.y === ny)) return;
     if (nx === this.base.x && ny === this.base.y) return;
     this.player.x = nx; this.player.y = ny;
+    this.uiDirty = true;
   },
 
   shoot(tank) {
@@ -1068,12 +1074,14 @@ const tankGame = {
         if (ei >= 0) {
           this.enemies.splice(ei, 1);
           this.score += 100 * this.level;
+          this.uiDirty = true;
           toRemove.push(i);
           if (this.enemies.length === 0) { this.nextLevel(); return; }
         }
       }
       if (b.owner === 'enemy' && b.x === this.player.x && b.y === this.player.y) {
         this.lives--;
+        this.uiDirty = true;
         toRemove.push(i);
         if (this.lives <= 0) { this.gameOver(); return; }
       }
@@ -1084,41 +1092,42 @@ const tankGame = {
   moveEnemies() {
     const dirs = ['up','down','left','right'];
     const dirMap = {up:{x:0,y:-1}, down:{x:0,y:1}, left:{x:-1,y:0}, right:{x:1,y:0}};
+    const moveInterval = Math.max(2, 8 - Math.min(this.level - 1, 4));
     this.enemies.forEach(e => {
       e.moveCounter++;
-      if (e.moveCounter % Math.max(2, 10 - Math.min(this.level-1, 5)) === 0) {
-        if (Math.random() < 0.3) e.dir = dirs[Math.floor(Math.random()*4)];
-      }
-      if (e.moveCounter % 3 === 0) {
+      if (e.moveCounter % moveInterval === 0) {
         const d = dirMap[e.dir];
         const nx = e.x + d.x, ny = e.y + d.y;
-        if (nx >= 0 && nx < this.cols && ny >= 0 && ny < this.rows &&
-            !this.walls.some(w => w.x===nx && w.y===ny) &&
-            !this.enemies.some(o => o!==e && o.x===nx && o.y===ny) &&
-            !(nx===this.base.x && ny===this.base.y) &&
-            !(nx===this.player.x && ny===this.player.y)) {
+        const blocked = nx < 0 || nx >= this.cols || ny < 0 || ny >= this.rows ||
+            this.walls.some(w => w.x===nx && w.y===ny) ||
+            this.enemies.some(o => o!==e && o.x===nx && o.y===ny) ||
+            (nx===this.base.x && ny===this.base.y) ||
+            (nx===this.player.x && ny===this.player.y);
+        if (!blocked) {
           e.x = nx; e.y = ny;
         } else {
           e.dir = dirs[Math.floor(Math.random()*4)];
         }
       }
-      if (Math.random() < 0.015) this.shoot(e);
+      // 随机换向（降低频率，更平滑）
+      if (e.moveCounter % 15 === 0 && Math.random() < 0.2) {
+        e.dir = dirs[Math.floor(Math.random()*4)];
+      }
+      // 射击频率
+      if (Math.random() < 0.012) this.shoot(e);
     });
+    this.uiDirty = true;
   },
 
   gameOver() {
     this.running = false;
-    clearInterval(this.moveTimer);
-    clearInterval(this.enemyTimer);
-    this.moveTimer = null; this.enemyTimer = null;
+    this.stopTimers();
     document.getElementById('tankStartBtn').textContent = '▶ 开始';
     showGameOver('游戏结束', this.score, this.level, '基地被摧毁或生命耗尽！', () => tankGame.restart());
   },
 
   endGame() {
-    clearInterval(this.moveTimer);
-    clearInterval(this.enemyTimer);
-    this.moveTimer = null; this.enemyTimer = null;
+    this.stopTimers();
     this.running = false; this.paused = false;
     document.getElementById('tankStartBtn').textContent = '▶ 开始';
     showGameOver('游戏结束', this.score, this.level, '你主动结束了游戏', () => tankGame.restart());
@@ -1134,29 +1143,30 @@ const tankGame = {
     this.walls = this.walls.filter(w => !(w.x === this.base.x && w.y === this.base.y));
     this.player = {x: Math.floor(this.cols/2), y: this.rows - 2, dir: 'up', color: '#4ecdc4'};
     this.bullets = [];
+    this.uiDirty = true;
     this.spawnEnemies();
     this.updateUI();
   },
 
   start() {
-    clearInterval(this.moveTimer); clearInterval(this.enemyTimer);
-    this.moveTimer = null; this.enemyTimer = null;
+    this.stopTimers();
     if (this.running && !this.paused) return;
     if (!this.running) this.resetGame();
     this.running = true; this.paused = false;
     document.getElementById('tankStartBtn').textContent = '▶ 进行中';
-    this.moveTimer = setInterval(() => {
+    // 使用 requestAnimationFrame 实现更流畅的游戏循环
+    this.gameTimer = setInterval(() => {
       if (!this.paused && this.running) {
+        this.frameCount++;
         this.movePlayer();
         this.moveBullets();
+        // 每2帧移动一次敌人，降低计算频率
+        if (this.frameCount % 2 === 0) this.moveEnemies();
         if (this.shootCooldown > 0) this.shootCooldown--;
         this.draw();
+        if (this.uiDirty) { this.updateUI(); this.uiDirty = false; }
       }
-    }, 1000/15);
-    this.enemyTimer = setInterval(() => {
-      if (!this.paused && this.running) this.moveEnemies();
-    }, 200);
-    this.draw();
+    }, 1000 / 30); // 30 FPS 统一游戏循环
   },
 
   pause() {
@@ -1167,9 +1177,7 @@ const tankGame = {
   },
 
   restart() {
-    clearInterval(this.moveTimer);
-    clearInterval(this.enemyTimer);
-    this.moveTimer = null; this.enemyTimer = null;
+    this.stopTimers();
     this.resetGame();
     this.start();
   },
@@ -1188,18 +1196,24 @@ const tankGame = {
     ctx.fillStyle = '#0a0a1a';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-    for (let x=0; x<=this.cols; x++) { ctx.beginPath(); ctx.moveTo(x*g,0); ctx.lineTo(x*g,this.rows*g); ctx.stroke(); }
-    for (let y=0; y<=this.rows; y++) { ctx.beginPath(); ctx.moveTo(0,y*g); ctx.lineTo(this.cols*g,y*g); ctx.stroke(); }
+    // 背景网格 - 减少绘制次数
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    for (let x = 0; x <= this.cols; x++) { ctx.moveTo(x*g, 0); ctx.lineTo(x*g, this.rows*g); }
+    for (let y = 0; y <= this.rows; y++) { ctx.moveTo(0, y*g); ctx.lineTo(this.cols*g, y*g); }
+    ctx.stroke();
 
+    // 墙壁
+    ctx.fillStyle = '#7b68ee';
+    ctx.strokeStyle = '#9370db';
+    ctx.lineWidth = 2;
     this.walls.forEach(w => {
-      ctx.fillStyle = '#7b68ee';
       ctx.fillRect(w.x*g+2, w.y*g+2, g-4, g-4);
-      ctx.strokeStyle = '#9370db';
-      ctx.lineWidth = 2;
       ctx.strokeRect(w.x*g+2, w.y*g+2, g-4, g-4);
     });
 
+    // 基地
     if (this.base) {
       ctx.fillStyle = '#ffd93d';
       ctx.fillRect(this.base.x*g+5, this.base.y*g+5, g-10, g-10);
@@ -1207,34 +1221,36 @@ const tankGame = {
       ctx.beginPath(); ctx.arc(this.base.x*g+g/2, this.base.y*g+g/2, g/4, 0, Math.PI*2); ctx.fill();
     }
 
-    this.enemies.forEach(e => this.drawTank(e.x, e.y, e.dir, e.color));
-    if (this.player) this.drawTank(this.player.x, this.player.y, this.player.dir, this.player.color);
+    // 坦克 - 不旋转绘制，直接用矩形区分方向
+    this.enemies.forEach(e => this.drawTankSimple(e.x, e.y, e.dir, e.color));
+    if (this.player) this.drawTankSimple(this.player.x, this.player.y, this.player.dir, this.player.color);
 
+    // 子弹
     this.bullets.forEach(b => {
       ctx.fillStyle = b.owner === 'player' ? '#ffd93d' : '#ff0844';
-      ctx.shadowColor = b.owner === 'player' ? '#ffd93d' : '#ff0844';
-      ctx.shadowBlur = 8;
       ctx.beginPath(); ctx.arc(b.x*g+g/2, b.y*g+g/2, 6, 0, Math.PI*2); ctx.fill();
-      ctx.shadowBlur = 0;
     });
-
-    this.updateUI();
   },
 
-  drawTank(x, y, dir, color) {
+  drawTankSimple(x, y, dir, color) {
     const ctx = this.ctx, g = this.gridSize;
-    const cx = x*g+g/2, cy = y*g+g/2;
-    ctx.save();
-    ctx.translate(cx, cy);
-    const angle = {up:0, right:Math.PI/2, down:Math.PI, left:-Math.PI/2}[dir] || 0;
-    ctx.rotate(angle);
-    ctx.fillStyle = '#222';
-    ctx.fillRect(-g/2+2, -g/2+2, g-4, g-4);
+    const left = x * g + 4, top = y * g + 4, w = g - 8, h = g - 8;
+    // 主体
     ctx.fillStyle = color;
-    ctx.fillRect(-g/3, -g/3, g*2/3, g*2/3);
+    ctx.fillRect(left, top, w, h);
+    // 炮管
     ctx.fillStyle = '#fff';
-    ctx.fillRect(-4, -g/2-2, 8, g/3+4);
-    ctx.restore();
+    const cx = x * g + g/2, cy = y * g + g/2;
+    switch (dir) {
+      case 'up':    ctx.fillRect(cx - 3, top - 6, 6, 14); break;
+      case 'down':  ctx.fillRect(cx - 3, top + h - 8, 6, 14); break;
+      case 'left':  ctx.fillRect(left - 6, cy - 3, 14, 6); break;
+      case 'right': ctx.fillRect(left + w - 8, cy - 3, 14, 6); break;
+    }
+    // 履带边框
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(left - 1, top - 1, w + 2, h + 2);
   },
 
   drawStatic() {
@@ -1542,7 +1558,8 @@ const minerGame = {
   canvas: null, ctx: null,
   hook: null,
   items: [], score: 0, level: 1, target: 300, timeLeft: 60,
-  running: false, paused: false, timer: null, drawTimer: null,
+  running: false, paused: false, timer: null,
+  animFrameId: null, lastTime: 0,
 
   init() {
     this.canvas = document.getElementById('minerCanvas');
@@ -1558,13 +1575,17 @@ const minerGame = {
   },
 
   resetGame() {
-    clearInterval(this.timer);
-    clearInterval(this.drawTimer);
-    this.timer = null; this.drawTimer = null;
+    this.stopTimers();
     this.score = 0; this.level = 1; this.target = 300; this.timeLeft = 60;
+    this.lastTime = 0;
     this.hook = {x:400, y:85, angle:0, length:45, maxLength:430, speed:3, state:'idle', target:null};
     this.spawnItems();
     this.updateUI();
+  },
+
+  stopTimers() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    if (this.animFrameId) { cancelAnimationFrame(this.animFrameId); this.animFrameId = null; }
   },
 
   spawnItems() {
@@ -1601,14 +1622,15 @@ const minerGame = {
     }
   },
 
-  updateHook() {
+  updateHook(dt) {
     const h = this.hook;
     if (!h) return;
+    const deltaScale = Math.min(dt / 16.67, 2); // 标准化delta时间
     if (h.state === 'idle') {
-      h.angle += 0.03;
+      h.angle += 0.03 * deltaScale;
       if (h.angle > Math.PI * 2) h.angle -= Math.PI * 2;
     } else if (h.state === 'extending') {
-      h.length += h.speed * 2;
+      h.length += h.speed * 2 * deltaScale;
       const hx = 400 + Math.cos(h.angle) * h.length;
       const hy = 85 + Math.sin(h.angle) * h.length;
 
@@ -1625,7 +1647,7 @@ const minerGame = {
       }
     } else if (h.state === 'retracting') {
       const speed = h.target ? (h.target.type === 'stone' ? h.speed * 0.25 : h.speed * 1.5) : h.speed * 2;
-      h.length -= speed;
+      h.length -= speed * deltaScale;
       if (h.target) {
         h.target.x = 400 + Math.cos(h.angle) * h.length;
         h.target.y = 85 + Math.sin(h.angle) * h.length;
@@ -1635,7 +1657,7 @@ const minerGame = {
         if (h.target) {
           this.score += h.target.value;
           this.items = this.items.filter(i => i !== h.target);
-          if (this.score >= this.target) this.nextLevel();
+          // 不在这里过关，等时间结束再判断
         }
         h.target = null;
         h.state = 'idle';
@@ -1648,6 +1670,7 @@ const minerGame = {
     this.level++;
     this.target = 300 + (this.level - 1) * 200;
     this.timeLeft = Math.max(30, 60 - (this.level - 1) * 5);
+    this.score = 0; // 新关卡重置分数（金钱）
     this.hook = {x:400, y:85, angle:0, length:45, maxLength:430, speed:3 + (this.level-1)*0.3, state:'idle', target:null};
     this.spawnItems();
     this.updateUI();
@@ -1655,20 +1678,20 @@ const minerGame = {
 
   gameOver() {
     this.running = false;
-    clearInterval(this.timer);
-    clearInterval(this.drawTimer);
-    this.timer = null; this.drawTimer = null;
+    this.stopTimers();
+    // 时间到后判断是否达到目标分数
     if (this.score >= this.target) {
-      showGameOver('恭喜过关！', this.score, this.level, '继续挑战下一关吧！', () => minerGame.restart());
+      showGameOver('恭喜过关！', this.score, this.level, `目标 ${this.target} 达成！进入下一关！`, () => {
+        minerGame.nextLevel();
+        minerGame.start();
+      });
     } else {
-      showGameOver('时间到！', this.score, this.level, `目标: ${this.target} 分`, () => minerGame.restart());
+      showGameOver('时间到！', this.score, this.level, `目标: ${this.target} 未达成 (差 $${this.target - this.score})`, () => minerGame.restart());
     }
   },
 
   endGame() {
-    clearInterval(this.timer);
-    clearInterval(this.drawTimer);
-    this.timer = null; this.drawTimer = null;
+    this.stopTimers();
     this.running = false; this.paused = false;
     showGameOver('游戏结束', this.score, this.level, '你主动结束了游戏', () => minerGame.restart());
     this.updateUI();
@@ -1676,33 +1699,40 @@ const minerGame = {
   },
 
   start() {
-    clearInterval(this.timer); clearInterval(this.drawTimer);
-    this.timer = null; this.drawTimer = null;
+    this.stopTimers();
     if (this.running && !this.paused) return;
     if (!this.running) this.resetGame();
     this.running = true; this.paused = false;
     document.getElementById('minerStartBtn').textContent = '▶ 进行中';
+    this.lastTime = performance.now();
     this.timer = setInterval(() => {
       if (!this.paused && this.running) {
-        this.updateHook();
         this.timeLeft -= 1/60;
         if (this.timeLeft <= 0) { this.timeLeft = 0; this.gameOver(); }
         this.updateUI();
       }
     }, 1000/60);
-    this.drawTimer = setInterval(() => { if (!this.paused && this.running) this.draw(); }, 1000/30);
+    this.gameLoop(performance.now());
+  },
+
+  gameLoop(now) {
+    if (!this.running || this.paused) { this.animFrameId = requestAnimationFrame((t) => this.gameLoop(t)); return; }
+    const dt = now - this.lastTime;
+    this.lastTime = now;
+    this.updateHook(dt);
+    this.draw();
+    this.animFrameId = requestAnimationFrame((t) => this.gameLoop(t));
   },
 
   pause() {
     if (!this.running) return;
     this.paused = !this.paused;
     document.getElementById('minerStartBtn').textContent = this.paused ? '▶ 继续' : '▶ 进行中';
+    if (!this.paused) { this.lastTime = performance.now(); }
   },
 
   restart() {
-    clearInterval(this.timer);
-    clearInterval(this.drawTimer);
-    this.timer = null; this.drawTimer = null;
+    this.stopTimers();
     this.resetGame();
     this.start();
   },
@@ -1780,6 +1810,25 @@ const minerGame = {
       ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(hx, hy+4, 5, Math.PI, 0); ctx.stroke();
     }
+
+    // 进度条背景
+    const progressY = 175;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(250, progressY, 300, 10);
+    // 进度条
+    const progress = Math.min(this.score / this.target, 1);
+    const progGrad = ctx.createLinearGradient(250, 0, 550, 0);
+    progGrad.addColorStop(0, '#ff0844');
+    progGrad.addColorStop(0.5, '#ffd93d');
+    progGrad.addColorStop(1, '#00ff87');
+    ctx.fillStyle = progGrad;
+    ctx.fillRect(250, progressY, 300 * progress, 10);
+    // 进度文字
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 11px "Microsoft YaHei"';
+    ctx.textAlign = 'center';
+    ctx.fillText(`$${this.score} / $${this.target}`, 400, progressY - 4);
+    ctx.textAlign = 'start';
 
     ctx.strokeStyle = 'rgba(0,0,0,0.3)';
     ctx.lineWidth = 3;
